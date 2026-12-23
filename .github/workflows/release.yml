@@ -21,17 +21,23 @@ jobs:
       contents: write
     steps:
       - name: Check out the source
-        uses: actions/checkout@v4
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 1
 
       - name: Download the release archive
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
         with:
           name: release-archive
           path: dist
 
-      - name: Check the tag and the version
+      - name: Check the tag, the version, and the branch
         env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
           VERSION="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$GITHUB_WORKSPACE/package.json")"
@@ -39,6 +45,21 @@ jobs:
             echo "error: tag $TAG does not match package.json version $VERSION" >&2
             exit 1
           fi
+          STATUS="$(gh api "repos/$GH_REPO/compare/$DEFAULT_BRANCH...$TAG" --jq '.status')"
+          case "$STATUS" in
+            identical|behind) ;;
+            *)
+              echo "error: tag $TAG is not on $DEFAULT_BRANCH (status: $STATUS)" >&2
+              exit 1
+              ;;
+          esac
+
+      - name: Verify the archive checksum
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum -c ./*.sha256
+          sha256sum ./*.tar.gz
 
       - name: Publish the release
         env:
@@ -53,7 +74,8 @@ jobs:
           fi
           archive="$(ls dist/*.tar.gz)"
           checksum="$(ls dist/*.sha256)"
+          SHA="$(sha256sum "$archive" | awk '{print $1}')"
           gh release create "$TAG" "$archive" "$checksum" \
             --verify-tag \
             --title "Abrys Inference ${TAG#v}" \
-            --generate-notes
+            --notes "Apple Silicon build for macOS 14.0 or later. The archive contains abrys-worker, abrys-models, the Swift resource bundles, and the back-deployed Swift runtime libraries. SHA-256: $SHA"

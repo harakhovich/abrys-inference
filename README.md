@@ -188,8 +188,21 @@ The native job runs these steps:
 A tag push that matches `v*` publishes one release archive:
 `abrys-inference-v1.2.3-macos-arm64.tar.gz`. The workflow also publishes a
 `.sha256` file. The `publish` job has the only release write permission. The
-workflow checks the pushed tag against `package.json`. It fails when the release
+workflow checks the pushed tag against `package.json` and the default branch. It
+verifies the archive SHA-256 before it publishes. It fails when the release
 already exists, so a published archive is never replaced.
+
+The native workflow caches only the SwiftPM dependency checkouts. The cache key
+uses the runner platform, the exact Xcode version and build, and
+`Package.resolved` plus `Package.swift`. A main-branch push or a main-branch
+manual run can save the cache. Pull requests and tag runs restore the cache but
+never save it. The workflow does not cache build products or release archives.
+The workflows pin each GitHub Action to a full commit SHA. The checkout steps do
+not persist credentials.
+
+The CI workflow runs on a main-branch push, a pull request, or a manual
+dispatch. A pull request does not also run the branch push job. The concurrency
+group cancels an older run for the same ref.
 
 The archive has this root layout:
 

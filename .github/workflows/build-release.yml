@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       tag:
-        description: The release tag to build, or empty for a branch build.
+        description: The release tag to build, or empty for a main or PR build.
         required: false
         type: string
         default: ''
@@ -16,9 +16,15 @@ jobs:
   package:
     runs-on: xcode-27
     timeout-minutes: 180
+    env:
+      XCODE_APP: /Applications/Xcode_27.3.app
+      XCODE_VERSION: '27.3'
     steps:
       - name: Check out the source
-        uses: actions/checkout@v4
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 1
 
       - name: Show the runner
         run: |
@@ -28,14 +34,21 @@ jobs:
           sw_vers
 
       - name: Select Xcode 27.3
+        id: xcode
         run: |
-          if [ ! -d /Applications/Xcode_27.3.app ]; then
+          if [ ! -d "$XCODE_APP" ]; then
             echo "error: Xcode 27.3 is not installed on this image" >&2
             ls -1 /Applications | grep '^Xcode' >&2 || true
             exit 1
           fi
-          sudo xcode-select --switch /Applications/Xcode_27.3.app
+          sudo xcode-select --switch "$XCODE_APP"
           xcodebuild -version
+          XCODE_BUILD="$(xcodebuild -version | sed -n 's/^Build version //p')"
+          if [ -z "$XCODE_BUILD" ]; then
+            echo "error: the Xcode build version is missing" >&2
+            exit 1
+          fi
+          echo "build=$XCODE_BUILD" >> "$GITHUB_OUTPUT"
           swift --version
 
       - name: Install the Metal toolchain
@@ -53,6 +66,24 @@ jobs:
           echo "TOOLCHAINS=$TOOLCHAINS" >> "$GITHUB_ENV"
           TOOLCHAINS="$TOOLCHAINS" xcrun -sdk macosx metal --version
 
+      - name: Restore the SwiftPM checkouts
+        id: swiftpm-cache
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            native/.build/checkouts
+            native/.build/repositories
+            native/.build/artifacts
+          key: swiftpm-v1-${{ runner.os }}-${{ runner.arch }}-xcode-${{ env.XCODE_VERSION }}-${{ steps.xcode.outputs.build }}-${{ hashFiles('native/Package.resolved', 'native/Package.swift') }}
+
+      - name: Report the SwiftPM cache
+        env:
+          CACHE_HIT: ${{ steps.swiftpm-cache.outputs.cache-hit }}
+          CACHE_KEY: ${{ steps.swiftpm-cache.outputs.cache-primary-key }}
+        run: |
+          echo "SwiftPM cache key: ${CACHE_KEY:-unknown}"
+          echo "SwiftPM cache hit: ${CACHE_HIT:-false}"
+
       - name: Run the Swift tests
         run: swift test --package-path native -c release
 
@@ -67,8 +98,18 @@ jobs:
       - name: Verify the packed archive
         run: python3 native/scripts/check-package.py dist/release/*.tar.gz
 
+      - name: Save the SwiftPM checkouts
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && steps.swiftpm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            native/.build/checkouts
+            native/.build/repositories
+            native/.build/artifacts
+          key: ${{ steps.swiftpm-cache.outputs.cache-primary-key }}
+
       - name: Keep the archive and checksum
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
         with:
           name: release-archive
           path: dist/release/*
