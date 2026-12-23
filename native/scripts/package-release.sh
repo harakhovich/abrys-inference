@@ -37,15 +37,23 @@ fi
 
 if [[ "$TAG" =~ -nightly\.([0-9]{8})$ ]]; then
     NIGHTLY_DATE="${BASH_REMATCH[1]}"
-    if ! python3 -c 'import datetime, sys; datetime.datetime.strptime(sys.argv[1], "%Y%m%d")' \
-        "$NIGHTLY_DATE" >/dev/null 2>&1; then
+    if ! bun -e '
+const date = process.argv[1] ?? "";
+if (!/^[0-9]{8}$/.test(date)) process.exit(1);
+const year = Number(date.slice(0, 4));
+const month = Number(date.slice(4, 6));
+const day = Number(date.slice(6, 8));
+const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+if (year < 1 || month < 1 || month > 12 || day < 1 || day > days[month - 1]) process.exit(1);
+' "$NIGHTLY_DATE" >/dev/null 2>&1; then
         echo "error: the nightly date is not valid: $NIGHTLY_DATE" >&2
         exit 2
     fi
 fi
 
 PACKAGE_VERSION="$(
-    python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' \
+    bun -e 'const pkg = await Bun.file(process.argv[1]).json(); process.stdout.write(pkg.version)' \
         "$ROOT/package.json" 2>/dev/null || true
 )"
 if [ "$PACKAGE_VERSION" != "$BASE_VERSION" ]; then
