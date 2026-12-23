@@ -84,6 +84,11 @@ jobs:
           TAG_PREFIX="v${VERSION}-nightly."
           RELEASES="$(gh release list --limit 100 --json tagName,isDraft,isPrerelease \
             --jq '.[] | select(.isDraft == false and .isPrerelease == true) | .tagName')"
+          TODAY_PUBLISHED="$(printf '%s\n' "$RELEASES" | grep -E -- "-nightly\.${DATE}$" | sort | tail -n 1 || true)"
+          if [ -n "$TODAY_PUBLISHED" ]; then
+            SKIP=true
+            echo "A nightly is already published for $DATE: $TODAY_PUBLISHED."
+          fi
           LATEST_TAG="$(printf '%s\n' "$RELEASES" | grep -F "$TAG_PREFIX" | sort | tail -n 1 || true)"
           case "$LATEST_TAG" in
             "$TAG_PREFIX"[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]) ;;
@@ -101,6 +106,7 @@ jobs:
           echo "Nightly tag: $TAG"
           echo "Tag exists: $TAG_EXISTS"
           echo "Release state: $RELEASE_STATE"
+          echo "Published nightly for today: ${TODAY_PUBLISHED:-none}"
           echo "Latest published nightly: ${LATEST_TAG:-none}"
           echo "Skip: $SKIP"
           {
@@ -225,6 +231,7 @@ jobs:
           gh release create "$TAG" "$archive" "$checksum" \
             --draft \
             --prerelease \
+            --verify-tag \
             --title "Abrys Inference ${VERSION} nightly ${DATE}" \
             --notes "Nightly build for commit $COMMIT. Base version $VERSION. SHA-256: $SHA"
           gh release edit "$TAG" --draft=false --prerelease

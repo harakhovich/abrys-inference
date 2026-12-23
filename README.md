@@ -180,9 +180,10 @@ worker. The job installs the Metal toolchain when the image does not have it.
 
 The Nightly workflow runs at 01:00 UTC on the default branch. 01:00 UTC is
 02:00 in Prague in winter and 03:00 in summer. The workflow captures the exact
-default branch commit. It skips the build when the daily tag exists or the last
-published nightly already built that commit. A manual dispatch on the default
-branch uses the same checks.
+default branch commit. It skips the build when a nightly is already published
+for the UTC date, the daily tag exists, or the last published nightly already
+built that commit. A manual dispatch on the default branch uses the same
+checks.
 
 The TypeScript checks run before the native job. The native job runs these
 steps:
