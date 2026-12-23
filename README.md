@@ -142,10 +142,10 @@ a model; keep its bearer token in the Rust host.
 
 ```sh
 swift build --package-path native --force-resolved-versions --product abrys-worker
-python3 native/scripts/check-worker.py
-python3 native/scripts/check-downloads.py
+bun native/scripts/check-worker.mjs
+bun native/scripts/check-downloads.mjs
 swift build --package-path native --force-resolved-versions --product abrys-models
-python3 native/scripts/check-models.py
+bun native/scripts/check-models.mjs
 ```
 
 The host sends one JSON line on stdin with `protocolVersion: 1`, a per-launch
@@ -249,7 +249,7 @@ To make and check an archive locally:
 
 ```sh
 native/scripts/package-release.sh v0.1.1
-python3 native/scripts/check-package.py \
+bun native/scripts/check-package.mjs \
   dist/release/abrys-inference-v0.1.1-macos-arm64.tar.gz
 ```
 
@@ -257,7 +257,7 @@ To make and check a nightly archive locally:
 
 ```sh
 native/scripts/package-release.sh v0.1.1-nightly.20261223
-python3 native/scripts/check-package.py \
+bun native/scripts/check-package.mjs \
   dist/release/abrys-inference-v0.1.1-nightly.20261223-macos-arm64.tar.gz
 ```
 
