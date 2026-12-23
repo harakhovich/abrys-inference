@@ -173,44 +173,54 @@ runtime state: `ready`, or `unavailable` with `model_not_loaded`,
 
 ## Continuous integration and release
 
-GitHub Actions runs the TypeScript checks on Ubuntu. The native job runs on the
-Arm64 `xcode-27` image with Xcode 27.3 (build 27C47). This toolchain matches the
-local toolchain that validated the worker. The job installs the Metal toolchain
-when the image does not have it.
+GitHub Actions runs the TypeScript checks and native validation on a pull
+request. The native job runs on the Arm64 `xcode-27` image with Xcode 27.3
+(build 27C47). This toolchain matches the local toolchain that validated the
+worker. The job installs the Metal toolchain when the image does not have it.
 
-The TypeScript checks run before the native job in CI and in the release. The
-native job runs these steps:
+The Nightly workflow runs at 01:00 UTC on the default branch. 01:00 UTC is
+02:00 in Prague in winter and 03:00 in summer. The workflow captures the exact
+default branch commit. It skips the build when the daily tag exists or the last
+published nightly already built that commit. A manual dispatch on the default
+branch uses the same checks.
+
+The TypeScript checks run before the native job. The native job runs these
+steps:
 
 1. Run the Swift tests.
-2. Build and package the release archive.
+2. Build and package the nightly archive.
 3. Check the packed archive. The check runs the worker, download, and model
    contract checks without weights.
 
-A tag push that matches `v*` publishes one release archive:
-`abrys-inference-v1.2.3-macos-arm64.tar.gz`. The workflow also publishes a
-`.sha256` file. The `publish` job has the only release write permission. The
-workflow checks the pushed tag against `package.json` in the build job. It also
-checks that the tag is on the default branch. The publish job checks the exact
-archive name and its SHA-256 before it publishes. It creates a draft release,
-publishes the draft, and deletes the draft if the job fails. It fails when a
-published release already exists, so a published archive is never replaced. If
-a published release needs a fix, create a new tag.
+After the tests, the package check, and the checksum check pass, the publish job
+creates one nightly prerelease:
+`abrys-inference-v1.2.3-nightly.YYYYMMDD-macos-arm64.tar.gz`. The workflow also
+publishes a `.sha256` file. The tag is `v1.2.3-nightly.YYYYMMDD` on the tested
+commit. The base version in `package.json` and `nativeWorkerVersion` stays at
+`1.2.3`. The tag suffix identifies the nightly.
 
-Only a maintainer with write access can push a release tag. The workflow does
-not change repository policy or protection rules.
+The `publish` job has the only write permission. It has no checkout. It checks
+the exact archive name and its SHA-256 before it publishes. It creates the tag
+at the tested commit, creates a draft prerelease, and publishes the draft. It
+deletes a draft when the job fails. It fails when a published release already
+exists, so a published archive is never replaced. A published nightly tag is
+immutable. A failed day is retried on the next run when the tag points at the
+same commit and no release is published.
+
+Abrys pins the nightly archive SHA-256 by hand. The workflow never updates an
+Abrys pin automatically.
 
 The native workflow caches only the SwiftPM dependency checkouts. The cache key
 uses the runner platform, the exact Xcode version and build, the Metal toolchain
-identifier, and `Package.resolved` plus `Package.swift`. A main-branch push or a main-branch
-manual run can save the cache. Pull requests and tag runs restore the cache but
+identifier, and `Package.resolved` plus `Package.swift`. A nightly run or a
+manual main-branch run can save the cache. Pull requests restore the cache but
 never save it. The workflow does not cache build products or release archives.
 The workflows pin each GitHub Action to a full commit SHA. The checkout steps do
 not persist credentials.
 
-The CI workflow runs on a main-branch push, a pull request, or a manual
-dispatch. A pull request does not also run the branch push job. The concurrency
-group cancels an older CI run for the same ref. A same-tag release run waits for
-the earlier release run instead of canceling it.
+The CI workflow runs on a pull request only. The Nightly workflow runs on the
+default branch. A pull request does not start a nightly build. Nightly runs
+serialize, so one archive is published per UTC day.
 
 The archive has this root layout:
 
@@ -242,9 +252,17 @@ python3 native/scripts/check-package.py \
   dist/release/abrys-inference-v0.1.1-macos-arm64.tar.gz
 ```
 
-The `package-release.sh` script fails when the tag, the `package.json` version,
-and `nativeWorkerVersion` differ. Do not add a wrapper directory to the archive.
-Abrys extracts the archive into one resource directory.
+To make and check a nightly archive locally:
+
+```sh
+native/scripts/package-release.sh v0.1.1-nightly.20261223
+python3 native/scripts/check-package.py \
+  dist/release/abrys-inference-v0.1.1-nightly.20261223-macos-arm64.tar.gz
+```
+
+The `package-release.sh` script fails when the tag base, the `package.json`
+version, and `nativeWorkerVersion` differ. Do not add a wrapper directory to the
+archive. Abrys extracts the archive into one resource directory.
 
 ## Native feasibility test
 

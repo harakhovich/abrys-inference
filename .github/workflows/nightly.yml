@@ -1,0 +1,242 @@
+name: Nightly
+
+on:
+  schedule:
+    # 01:00 UTC is 02:00 in Prague in winter and 03:00 in summer.
+    - cron: '0 1 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      skip: ${{ steps.check.outputs.skip }}
+      tag: ${{ steps.check.outputs.tag }}
+      version: ${{ steps.check.outputs.version }}
+      date: ${{ steps.check.outputs.date }}
+      commit: ${{ github.sha }}
+    steps:
+      - name: Check out the source
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Require the default branch
+        env:
+          REF: ${{ github.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [ "$REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
+            echo "error: run this workflow on $DEFAULT_BRANCH" >&2
+            exit 1
+          fi
+
+      - name: Check the nightly tag and the last published nightly
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          VERSION="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$GITHUB_WORKSPACE/package.json")"
+          if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "error: package.json version is not a base version: $VERSION" >&2
+            exit 1
+          fi
+          DATE="$(date -u +%Y%m%d)"
+          TAG="v${VERSION}-nightly.${DATE}"
+          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+-nightly\.[0-9]{8}$'; then
+            echo "error: the nightly tag is not valid: $TAG" >&2
+            exit 1
+          fi
+
+          SKIP=false
+          TAG_EXISTS=false
+          TAG_SHA=""
+          RELEASE_STATE=none
+          if gh api "repos/$GH_REPO/git/ref/tags/$TAG" >/dev/null 2>&1; then
+            TAG_EXISTS=true
+            TAG_SHA="$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq '.object.sha')"
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            RELEASE_STATE="$(gh release view "$TAG" --json isDraft --jq 'if .isDraft then "draft" else "published" end')"
+          fi
+
+          if [ "$RELEASE_STATE" = "published" ]; then
+            SKIP=true
+            echo "The published release already exists for $TAG."
+          fi
+          if [ "$TAG_EXISTS" = "true" ] && [ "$TAG_SHA" != "$COMMIT" ]; then
+            SKIP=true
+            echo "The tag $TAG points at $TAG_SHA, not the tested commit $COMMIT."
+          fi
+
+          TAG_PREFIX="v${VERSION}-nightly."
+          RELEASES="$(gh release list --limit 100 --json tagName,isDraft,isPrerelease \
+            --jq '.[] | select(.isDraft == false and .isPrerelease == true) | .tagName')"
+          LATEST_TAG="$(printf '%s\n' "$RELEASES" | grep -F "$TAG_PREFIX" | sort | tail -n 1 || true)"
+          case "$LATEST_TAG" in
+            "$TAG_PREFIX"[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]) ;;
+            *) LATEST_TAG="" ;;
+          esac
+          if [ "$TAG_EXISTS" = "false" ] && [ -n "$LATEST_TAG" ]; then
+            LATEST_SHA="$(gh api "repos/$GH_REPO/git/ref/tags/$LATEST_TAG" --jq '.object.sha')"
+            if [ "$LATEST_SHA" = "$COMMIT" ]; then
+              SKIP=true
+              echo "The last published nightly $LATEST_TAG already built $COMMIT."
+            fi
+          fi
+
+          echo "Commit: $COMMIT"
+          echo "Nightly tag: $TAG"
+          echo "Tag exists: $TAG_EXISTS"
+          echo "Release state: $RELEASE_STATE"
+          echo "Latest published nightly: ${LATEST_TAG:-none}"
+          echo "Skip: $SKIP"
+          {
+            echo "skip=$SKIP"
+            echo "tag=$TAG"
+            echo "version=$VERSION"
+            echo "date=$DATE"
+          } >> "$GITHUB_OUTPUT"
+
+  typescript:
+    needs: preflight
+    if: needs.preflight.outputs.skip != 'true'
+    uses: ./.github/workflows/typescript.yml
+
+  native:
+    needs: [preflight, typescript]
+    if: needs.preflight.outputs.skip != 'true'
+    uses: ./.github/workflows/build-release.yml
+    with:
+      tag: ${{ needs.preflight.outputs.tag }}
+
+  publish:
+    needs: [preflight, native]
+    if: needs.preflight.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download the release archive
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
+        with:
+          name: release-archive
+          path: dist
+
+      - name: Check the nightly archive
+        id: verify
+        env:
+          TAG: ${{ needs.preflight.outputs.tag }}
+        run: |
+          set -euo pipefail
+          EXPECTED="abrys-inference-${TAG}-macos-arm64.tar.gz"
+          mapfile -t archives < <(find dist -maxdepth 1 -type f -name '*.tar.gz')
+          mapfile -t checksums < <(find dist -maxdepth 1 -type f -name '*.sha256')
+          if [ "${#archives[@]}" -ne 1 ] || [ "${#checksums[@]}" -ne 1 ]; then
+            echo "error: expected one archive and one checksum" >&2
+            ls -la dist >&2
+            exit 1
+          fi
+          if [ "$(basename "${archives[0]}")" != "$EXPECTED" ]; then
+            echo "error: expected $EXPECTED, found ${archives[0]}" >&2
+            exit 1
+          fi
+          if [ "$(basename "${checksums[0]}")" != "$EXPECTED.sha256" ]; then
+            echo "error: expected $EXPECTED.sha256, found ${checksums[0]}" >&2
+            exit 1
+          fi
+          SHA="$(sha256sum "${archives[0]}" | awk '{print $1}')"
+          SIDECAR="$(cat "${checksums[0]}")"
+          if [ "$SIDECAR" != "$SHA  $EXPECTED" ]; then
+            echo "error: checksum sidecar does not match the archive" >&2
+            echo "expected: $SHA  $EXPECTED" >&2
+            echo "found:    $SIDECAR" >&2
+            exit 1
+          fi
+          echo "Archive SHA-256: $SHA"
+          echo "Archive SHA-256: $SHA" >> "$GITHUB_STEP_SUMMARY"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Publish the nightly release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.preflight.outputs.tag }}
+          COMMIT: ${{ needs.preflight.outputs.commit }}
+          VERSION: ${{ needs.preflight.outputs.version }}
+          DATE: ${{ needs.preflight.outputs.date }}
+          SHA: ${{ steps.verify.outputs.sha }}
+        run: |
+          set -euo pipefail
+          : "${SHA:?the verified digest is missing}"
+          EXPECTED="abrys-inference-${TAG}-macos-arm64.tar.gz"
+          archive="dist/$EXPECTED"
+          checksum="dist/$EXPECTED.sha256"
+          if [ ! -f "$archive" ] || [ ! -f "$checksum" ]; then
+            echo "error: the verified archive or checksum is missing" >&2
+            exit 1
+          fi
+
+          if gh api "repos/$GH_REPO/git/ref/tags/$TAG" >/dev/null 2>&1; then
+            TAG_SHA="$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq '.object.sha')"
+            if [ "$TAG_SHA" != "$COMMIT" ]; then
+              echo "error: tag $TAG points at $TAG_SHA, not $COMMIT" >&2
+              exit 1
+            fi
+          else
+            gh api --method POST "repos/$GH_REPO/git/refs" \
+              -f ref="refs/tags/$TAG" -f sha="$COMMIT"
+          fi
+
+          DRAFT=0
+          cleanup() {
+            if [ "$DRAFT" = "1" ]; then
+              IS_DRAFT="$(gh release view "$TAG" --json isDraft --jq '.isDraft' 2>/dev/null || true)"
+              if [ "$IS_DRAFT" = "true" ]; then
+                gh release delete "$TAG" --yes --cleanup-tag=false || true
+              fi
+            fi
+          }
+          trap cleanup EXIT
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            IS_DRAFT="$(gh release view "$TAG" --json isDraft --jq '.isDraft')"
+            if [ "$IS_DRAFT" = "true" ]; then
+              echo "Removing the draft release from a previous failed run."
+              gh release delete "$TAG" --yes --cleanup-tag=false
+            else
+              echo "error: release $TAG already exists; do not replace its assets" >&2
+              exit 1
+            fi
+          fi
+          DRAFT=1
+          gh release create "$TAG" "$archive" "$checksum" \
+            --draft \
+            --prerelease \
+            --title "Abrys Inference ${VERSION} nightly ${DATE}" \
+            --notes "Nightly build for commit $COMMIT. Base version $VERSION. SHA-256: $SHA"
+          gh release edit "$TAG" --draft=false --prerelease
+
+          TAG_SHA="$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq '.object.sha')"
+          if [ "$TAG_SHA" != "$COMMIT" ]; then
+            echo "error: tag $TAG points at $TAG_SHA, not $COMMIT" >&2
+            exit 1
+          fi
+          IS_DRAFT="$(gh release view "$TAG" --json isDraft --jq '.isDraft')"
+          if [ "$IS_DRAFT" != "false" ]; then
+            echo "error: release $TAG is still a draft" >&2
+            exit 1
+          fi
+          echo "Published $TAG with SHA-256 $SHA"
