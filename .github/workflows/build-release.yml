@@ -1,0 +1,67 @@
+name: Native release archive
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: xcode-27
+    timeout-minutes: 180
+    steps:
+      - name: Check out the source
+        uses: actions/checkout@v4
+
+      - name: Select Xcode 27.3
+        run: |
+          if [ ! -d /Applications/Xcode_27.3.app ]; then
+            echo "error: Xcode 27.3 is not installed on this image" >&2
+            ls -1 /Applications | grep '^Xcode' >&2 || true
+            exit 1
+          fi
+          sudo xcode-select --switch /Applications/Xcode_27.3.app
+          xcodebuild -version
+          swift --version
+
+      - name: Install the Metal toolchain when missing
+        run: |
+          if xcrun -sdk macosx metal --version >/dev/null 2>&1; then
+            echo "The Metal compiler is available."
+          else
+            sudo xcodebuild -downloadComponent metaltoolchain
+            xcrun -sdk macosx metal --version
+          fi
+          xcodebuild -showComponent metaltoolchain
+
+      - name: Build the native release products
+        run: |
+          swift build --package-path native --force-resolved-versions -c release --product abrys-worker
+          swift build --package-path native --force-resolved-versions -c release --product abrys-models
+
+      - name: Run the Swift tests
+        run: swift test --package-path native -c release
+
+      - name: Run the native contract checks
+        run: |
+          BIN="$(swift build --package-path native --force-resolved-versions -c release --show-bin-path)"
+          python3 native/scripts/check-worker.py "$BIN/abrys-worker"
+          python3 native/scripts/check-downloads.py "$BIN/abrys-worker"
+          python3 native/scripts/check-models.py "$BIN/abrys-models"
+
+      - name: Package the release archive
+        run: |
+          VERSION="$(python3 -c 'import json; print(json.load(open("package.json"))["version"])')"
+          native/scripts/package-release.sh "v$VERSION" dist/release
+
+      - name: Verify the packed archive
+        run: python3 native/scripts/check-package.py dist/release/*.tar.gz
+
+      - name: Keep the archive and checksum
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-archive
+          path: dist/release/*
+          if-no-files-found: error
+          retention-days: 7

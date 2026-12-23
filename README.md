@@ -171,6 +171,52 @@ empty list. `GET /management/v1/health` reports inference readiness from the sam
 runtime state: `ready`, or `unavailable` with `model_not_loaded`,
 `model_loading`, or `model_unloading`.
 
+## Continuous integration and release
+
+GitHub Actions runs the TypeScript checks on Ubuntu. The native job runs on the
+Arm64 `xcode-27` image with Xcode 27.3 (build 27C47). This toolchain matches the
+local toolchain that validated the worker. The job installs the Metal toolchain
+when the image does not have it.
+
+The native job runs these steps:
+
+1. Build `abrys-worker` and `abrys-models` in the release configuration.
+2. Run the Swift tests.
+3. Run the worker, download, and model contract checks without weights.
+4. Package the archive and check the packed executables.
+
+A tag push that matches `v*` publishes one release archive:
+`abrys-inference-v1.2.3-macos-arm64.tar.gz`. The workflow also publishes a
+`.sha256` file. The `publish` job has the only release write permission.
+
+The archive has this root layout:
+
+| Entry | Content |
+| --- | --- |
+| `abrys-worker` | The app-owned inference worker. |
+| `abrys-models` | The one-shot model command. |
+| `*.bundle` | The Swift resource bundles, including the MLX Metal library. |
+| `*.dylib` | The back-deployed Swift runtime libraries for both executables. |
+
+The `xcrun swift-stdlib-tool --print --platform macosx --scan-executable` command
+reports the runtime libraries. The packaging script copies every reported
+library to the archive root and keeps its file name. The executables have an
+`@loader_path` run path, so they find the libraries in the same directory. The
+archive is not signed. Abrys stages and signs the files for an application
+release.
+
+To make and check an archive locally:
+
+```sh
+native/scripts/package-release.sh v0.1.1
+python3 native/scripts/check-package.py \
+  dist/release/abrys-inference-v0.1.1-macos-arm64.tar.gz
+```
+
+The `package-release.sh` script fails when the tag, the `package.json` version,
+and `nativeWorkerVersion` differ. Do not add a wrapper directory to the archive.
+Abrys extracts the archive into one resource directory.
+
 ## Native feasibility test
 
 Use Apple Silicon with Xcode and the Metal Toolchain. The macOS 14 deployment

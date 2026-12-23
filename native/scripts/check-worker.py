@@ -155,7 +155,7 @@ def check():
         if health != {
             "status": "ok",
             "protocolVersion": 1,
-            "workerVersion": "0.1.0",
+            "workerVersion": "0.1.1",
             "hardware": {"state": "unknown"},
             "inference": {"state": "unavailable", "reason": "model_not_loaded"},
         }:

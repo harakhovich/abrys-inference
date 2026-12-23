@@ -1,0 +1,45 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    uses: ./.github/workflows/build-release.yml
+
+  publish:
+    needs: native
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Check out the source
+        uses: actions/checkout@v4
+
+      - name: Download the release archive
+        uses: actions/download-artifact@v4
+        with:
+          name: release-archive
+          path: dist
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          archive="$(ls dist/*.tar.gz)"
+          checksum="$(ls dist/*.sha256)"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$archive" "$checksum" --clobber
+          else
+            gh release create "$TAG" "$archive" "$checksum" \
+              --title "Abrys Inference ${TAG#v}" \
+              --generate-notes
+          fi

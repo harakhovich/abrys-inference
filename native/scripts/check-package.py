@@ -1,0 +1,235 @@
+#!/usr/bin/env python3
+"""Verify a packaged Abrys Inference release archive offline.
+
+The check extracts the archive into a temporary directory and never downloads
+model weights. It checks the root layout, the Mach-O dependencies, the Metal
+resource bundle, and the worker, model, and download contracts. It also forces
+the bundled Swift runtime libraries to load through DYLD_LIBRARY_PATH.
+"""
+
+import argparse
+import json
+import os
+import selectors
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+EXECUTABLES = ("abrys-worker", "abrys-models")
+REQUIRED_BUNDLES = {
+    "mlx-swift_Cmlx.bundle": "Contents/Resources/default.metallib",
+    "swift-transformers_Hub.bundle": "Contents/Resources/gpt2_tokenizer_config.json",
+}
+
+
+def fail(message):
+    raise SystemExit(f"package check failed: {message}")
+
+
+def run(command, cwd, env=None):
+    result = subprocess.run(
+        [str(part) for part in command],
+        cwd=cwd,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    if result.returncode != 0:
+        fail(
+            f"{' '.join(str(part) for part in command)} returned "
+            f"{result.returncode}:\n{result.stdout}{result.stderr}"
+        )
+    return result.stdout
+
+
+def dependencies(executable):
+    output = run(["dyld_info", "-dependents", executable], executable.parent)
+    for line in output.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if line.startswith(("@rpath/", "@loader_path/")):
+            yield line
+        elif line.startswith("/") and not line.startswith(("/usr/lib/", "/System/")):
+            fail(f"{executable.name} depends on a build path: {line}")
+
+
+def check_layout(root):
+    entries = sorted(os.listdir(root))
+    if "abrys-worker" not in entries or "abrys-models" not in entries:
+        fail(f"the archive has no root-level executables: {entries!r}")
+
+    for name in EXECUTABLES:
+        path = root / name
+        if not path.is_file():
+            fail(f"{name} is not a file")
+        if not os.access(path, os.X_OK):
+            fail(f"{name} is not executable")
+        archs = run(["lipo", "-archs", path], root).strip()
+        if archs != "arm64":
+            fail(f"{name} has the wrong architecture: {archs}")
+
+    for bundle, resource in REQUIRED_BUNDLES.items():
+        path = root / bundle
+        if not path.is_dir():
+            fail(f"the {bundle} resource bundle is missing")
+        if not (path / resource).is_file():
+            fail(f"{bundle} has no {resource}")
+
+    for entry in entries:
+        path = root / entry
+        if path.is_dir() and not entry.endswith(".bundle"):
+            fail(f"the archive has a wrapper directory: {entry}")
+
+    return entries
+
+
+def check_dependencies(root):
+    expected = set()
+    for name in EXECUTABLES:
+        for dependency in dependencies(root / name):
+            expected.add(dependency.rsplit("/", 1)[-1])
+    if not expected:
+        fail("the executables have no @rpath dependencies")
+    for name in sorted(expected):
+        path = root / name
+        if not path.is_file():
+            fail(f"the archive has no {name} for an @rpath dependency")
+        run(["codesign", "--verify", "--strict", path], root)
+    return sorted(expected)
+
+
+def start_ready(process, timeout):
+    selector = selectors.DefaultSelector()
+    selector.register(process.stdout, selectors.EVENT_READ)
+    deadline = time.monotonic() + timeout
+    data = b""
+    while b"\n" not in data:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            fail("timed out waiting for the worker ready frame")
+        if not selector.select(remaining):
+            fail("timed out waiting for the worker ready frame")
+        chunk = os.read(process.stdout.fileno(), 4096)
+        if not chunk:
+            fail("the worker exited before the ready frame")
+        data += chunk
+    return json.loads(data.split(b"\n", 1)[0])
+
+
+def check_bundled_libraries_load(root, libraries):
+    """Force dyld to load the bundled copies and read the loaded paths."""
+    store = tempfile.mkdtemp(prefix="abrys-package-store-")
+    log = tempfile.NamedTemporaryFile(
+        prefix="abrys-dyld-", suffix=".log", delete=False
+    )
+    process = None
+    try:
+        environment = {
+            **os.environ,
+            "DYLD_LIBRARY_PATH": str(root),
+            "DYLD_FALLBACK_LIBRARY_PATH": str(root),
+            "DYLD_PRINT_LIBRARIES": "1",
+        }
+        with log:
+            process = subprocess.Popen(
+                [str(root / "abrys-worker")],
+                cwd=root,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=log,
+                env=environment,
+            )
+            process.stdin.write(
+                (
+                    json.dumps(
+                        {
+                            "protocolVersion": 1,
+                            "token": "package-check-token",
+                            "storeRoot": store,
+                        }
+                    )
+                    + "\n"
+                ).encode()
+            )
+            process.stdin.flush()
+            start_ready(process, timeout=10)
+            process.stdin.close()
+            return_code = process.wait(timeout=10)
+            if return_code != 0:
+                fail(f"the worker exited with {return_code} in the dyld check")
+        loaded = Path(log.name).read_text(errors="replace")
+        for name in libraries:
+            expected = str(root / name)
+            if expected not in loaded:
+                fail(f"dyld did not load the bundled {name}:\n{loaded}")
+        print(
+            "  bundled libraries loaded: " + ", ".join(libraries)
+        )
+    finally:
+        if process is not None and process.poll() is None:
+            process.kill()
+            process.wait()
+        os.unlink(log.name)
+        shutil.rmtree(store, ignore_errors=True)
+
+
+def check_contracts(root):
+    native_scripts = Path(__file__).resolve().parent
+    environment = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    checks = [
+        ("worker", native_scripts / "check-worker.py", str(root / "abrys-worker")),
+        ("downloads", native_scripts / "check-downloads.py", str(root / "abrys-worker")),
+        ("models", native_scripts / "check-models.py", str(root / "abrys-models")),
+    ]
+    for name, script, binary in checks:
+        print(f"  running the {name} contract check")
+        output = run([sys.executable, script, binary], root, environment)
+        print("  " + output.strip().replace("\n", "\n  "))
+
+    print("  running the worker with the bundled Swift runtime libraries")
+    with_runtime = {
+        **environment,
+        "DYLD_LIBRARY_PATH": str(root),
+        "DYLD_FALLBACK_LIBRARY_PATH": str(root),
+    }
+    output = run(
+        [sys.executable, native_scripts / "check-worker.py", str(root / "abrys-worker")],
+        root,
+        with_runtime,
+    )
+    print("  " + output.strip().replace("\n", "\n  "))
+
+
+def check(archive):
+    archive = Path(archive).resolve()
+    if not archive.is_file():
+        fail(f"the archive is missing: {archive}")
+    name = archive.name
+    if not name.endswith("-macos-arm64.tar.gz"):
+        fail(f"the archive name is not versioned for Apple Silicon: {name}")
+
+    work = tempfile.mkdtemp(prefix="abrys-package-check-")
+    try:
+        root = Path(work).resolve()
+        run(["tar", "-xzf", archive, "-C", root], work)
+        entries = check_layout(root)
+        print(f"layout: {', '.join(entries)}")
+        libraries = check_dependencies(root)
+        print("runtime libraries: " + ", ".join(libraries))
+        check_bundled_libraries_load(root, libraries)
+        check_contracts(root)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+    print(f"package check passed: {name}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("archive")
+    check(parser.parse_args().archive)
