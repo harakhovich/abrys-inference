@@ -78,12 +78,16 @@ final class DownloadManagerTests: XCTestCase {
         XCTAssertFalse(removedAgain)
     }
 
-    func testDigestFailureRemovesStagingAndAllowsRetry() async throws {
-        let contents = ["model.bin": Data("expected fixture bytes\n".utf8)]
+    func testRetryCompletesAfterDigestFailure() async throws {
+        let body = Data("expected fixture bytes\n".utf8)
+        let corruptBody = Data("corrupt fixture bytes!\n".utf8)
+        XCTAssertEqual(body.count, corruptBody.count)
+        let contents = ["model.bin": body]
         let model = makeModel(contents)
+        let path = responsePath(model, "model.bin")
         var served = responses(model, contents)
-        served[responsePath(model, "model.bin")] = .init(
-            body: Data("corrupt fixture bytes!\n".utf8),
+        served[path] = .init(
+            body: corruptBody,
             chunkDelayMilliseconds: nil
         )
         let server = try FixtureServer(responses: served)
@@ -109,19 +113,17 @@ final class DownloadManagerTests: XCTestCase {
             atPath: store.installedDirectory(for: model).path
         ))
 
-        guard case .started = await manager.start(modelID: model.id) else {
-            return XCTFail("a failed download did not allow a retry")
-        }
+        server.setResponse(.init(body: body, chunkDelayMilliseconds: nil), for: path)
+        try await checkSuccessfulRetry(manager, store: store, model: model, after: failed)
     }
 
-    func testCancelStopsSlowDownloadAndCleansStaging() async throws {
-        let contents = ["model.bin": Data(repeating: 0x5a, count: 200 * 1024)]
+    func testRetryCompletesAfterCancellingAnActiveDownload() async throws {
+        let body = Data(repeating: 0x5a, count: 200 * 1024)
+        let contents = ["model.bin": body]
         let model = makeModel(contents)
+        let path = responsePath(model, "model.bin")
         var served = responses(model, contents)
-        served[responsePath(model, "model.bin")] = .init(
-            body: contents["model.bin"]!,
-            chunkDelayMilliseconds: 20
-        )
+        served[path] = .init(body: body, chunkDelayMilliseconds: 20)
         let server = try FixtureServer(responses: served)
         defer { server.stop() }
         let store = ModelStore(root: root)
@@ -163,6 +165,9 @@ final class DownloadManagerTests: XCTestCase {
         let catalog = await manager.modelCatalog(runtime: .unloaded)
         XCTAssertEqual(catalog.models[0].diskState, .missing)
         XCTAssertEqual(catalog.models[0].download, .none)
+
+        server.setResponse(.init(body: body, chunkDelayMilliseconds: nil), for: path)
+        try await checkSuccessfulRetry(manager, store: store, model: model, after: cancelled)
     }
 
     func testInvalidInstallRefusesDownloadWithoutStartingJob() async throws {
@@ -201,6 +206,34 @@ final class DownloadManagerTests: XCTestCase {
         guard case .unknownModel = await manager.removeFiles(modelID: "nope") else {
             return XCTFail("an unknown model was accepted for removal")
         }
+    }
+
+    private func checkSuccessfulRetry(
+        _ manager: DownloadManager,
+        store: ModelStore,
+        model: PinnedModel,
+        after previous: DownloadJobStatus
+    ) async throws {
+        guard case .started(let retry) = await manager.start(modelID: model.id) else {
+            return XCTFail("the retry did not start")
+        }
+        XCTAssertNotEqual(retry.jobId, previous.jobId)
+        let done = try await waitForTerminal(manager, jobID: retry.jobId)
+        XCTAssertEqual(done.state, .complete)
+        XCTAssertNil(done.error)
+        XCTAssertEqual(done.downloadedBytes, model.downloadBytes)
+        try store.verify(directory: store.installedDirectory(for: model), model: model)
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: store.stagingDirectory(for: model, jobID: retry.jobId).path
+        ))
+
+        let catalog = await manager.modelCatalog(runtime: .unloaded)
+        let installed = try XCTUnwrap(catalog.models.first { $0.id == model.id })
+        XCTAssertEqual(installed.diskState, .installed)
+        XCTAssertEqual(installed.download, .none)
+        let history = await manager.status(jobID: previous.jobId)
+        XCTAssertEqual(history?.state, previous.state)
+        XCTAssertEqual(history?.error?.code, previous.error?.code)
     }
 
     // MARK: - Fixtures
