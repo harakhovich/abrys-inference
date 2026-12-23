@@ -48,10 +48,18 @@ def run(command, cwd, env=None):
 
 def dependencies(executable):
     output = run(["dyld_info", "-dependents", executable], executable.parent)
+    in_dylibs = False
     for line in output.splitlines():
         line = line.strip()
-        if not line:
+        if line.startswith("-linked_dylibs:"):
+            in_dylibs = True
             continue
+        if line.startswith("-rpaths:"):
+            break
+        if not in_dylibs or not line:
+            continue
+        if line.startswith("weak-link "):
+            line = line[len("weak-link ") :].strip()
         if line.startswith(("@rpath/", "@loader_path/")):
             yield line
         elif line.startswith("/") and not line.startswith(("/usr/lib/", "/System/")):
@@ -88,19 +96,42 @@ def check_layout(root):
     return entries
 
 
+def reported_libraries(root):
+    output = run(
+        [
+            "xcrun",
+            "swift-stdlib-tool",
+            "--print",
+            "--platform",
+            "macosx",
+            "--scan-executable",
+            root / "abrys-worker",
+            "--scan-executable",
+            root / "abrys-models",
+        ],
+        root,
+    )
+    return sorted(
+        {line.strip().rsplit("/", 1)[-1] for line in output.splitlines() if line.strip()}
+    )
+
+
 def check_dependencies(root):
-    expected = set()
+    expected = set(reported_libraries(root))
+    linked = {}
     for name in EXECUTABLES:
-        for dependency in dependencies(root / name):
-            expected.add(dependency.rsplit("/", 1)[-1])
+        linked[name] = sorted(
+            {entry.rsplit("/", 1)[-1] for entry in dependencies(root / name)}
+        )
+        expected.update(linked[name])
     if not expected:
-        fail("the executables have no @rpath dependencies")
+        fail("the executables have no runtime libraries")
     for name in sorted(expected):
         path = root / name
         if not path.is_file():
-            fail(f"the archive has no {name} for an @rpath dependency")
+            fail(f"the archive has no {name} for a runtime dependency")
         run(["codesign", "--verify", "--strict", path], root)
-    return sorted(expected)
+    return sorted(expected), linked
 
 
 def start_ready(process, timeout):
@@ -191,18 +222,15 @@ def check_contracts(root):
         output = run([sys.executable, script, binary], root, environment)
         print("  " + output.strip().replace("\n", "\n  "))
 
-    print("  running the worker with the bundled Swift runtime libraries")
+    print("  running the contract checks with the bundled Swift runtime libraries")
     with_runtime = {
         **environment,
         "DYLD_LIBRARY_PATH": str(root),
         "DYLD_FALLBACK_LIBRARY_PATH": str(root),
     }
-    output = run(
-        [sys.executable, native_scripts / "check-worker.py", str(root / "abrys-worker")],
-        root,
-        with_runtime,
-    )
-    print("  " + output.strip().replace("\n", "\n  "))
+    for name, script, binary in checks:
+        output = run([sys.executable, script, binary], root, with_runtime)
+        print("  " + output.strip().replace("\n", "\n  "))
 
 
 def check(archive):
@@ -219,9 +247,9 @@ def check(archive):
         run(["tar", "-xzf", archive, "-C", root], work)
         entries = check_layout(root)
         print(f"layout: {', '.join(entries)}")
-        libraries = check_dependencies(root)
+        libraries, linked = check_dependencies(root)
         print("runtime libraries: " + ", ".join(libraries))
-        check_bundled_libraries_load(root, libraries)
+        check_bundled_libraries_load(root, linked["abrys-worker"])
         check_contracts(root)
     finally:
         shutil.rmtree(work, ignore_errors=True)

@@ -170,6 +170,8 @@ def check():
                 {
                     "id": "qwen3-4b-4bit",
                     "label": "Qwen3 4B (4-bit)",
+                    "repository": "mlx-community/Qwen3-4B-4bit",
+                    "revision": "4dcb3d101c2a062e5c1d4bb173588c54ea6c4d25",
                     "downloadBytes": 2278969756,
                     "fit": "unknown",
                     "contextWindow": 4096,
@@ -181,6 +183,8 @@ def check():
                 {
                     "id": "qwen3-0-6b-4bit",
                     "label": "Qwen3 0.6B (4-bit)",
+                    "repository": "mlx-community/Qwen3-0.6B-4bit",
+                    "revision": "73e3e38d981303bc594367cd910ea6eb48349da8",
                     "downloadBytes": 351383618,
                     "fit": "unknown",
                     "contextWindow": 4096,
