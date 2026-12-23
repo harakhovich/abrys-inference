@@ -196,8 +196,8 @@ After the tests, the package check, and the checksum check pass, the publish job
 creates one nightly prerelease:
 `abrys-inference-v1.2.3-nightly.YYYYMMDD-macos-arm64.tar.gz`. The workflow also
 publishes a `.sha256` file. The tag is `v1.2.3-nightly.YYYYMMDD` on the tested
-commit. The base version in `package.json` and `nativeWorkerVersion` stays at
-`1.2.3`. The tag suffix identifies the nightly.
+commit. The base version in `package.json` and `nativeWorkerVersion` does not
+change. The tag suffix identifies the nightly.
 
 The `publish` job has the only write permission. It has no checkout. It checks
 the exact archive name and its SHA-256 before it publishes. It creates the tag
