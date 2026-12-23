@@ -17,7 +17,7 @@ final class FixtureServer: @unchecked Sendable {
     }
 
     private let listener: NWListener
-    private let responses: [String: Response]
+    private var responses: [String: Response]
     private let queue = DispatchQueue(label: "abrys.fixture.server")
     private var connections: [NWConnection] = []
     private(set) var port: UInt16 = 0
@@ -52,6 +52,12 @@ final class FixtureServer: @unchecked Sendable {
                 connection.cancel()
             }
             connections.removeAll()
+        }
+    }
+
+    func setResponse(_ response: Response, for path: String) {
+        queue.sync {
+            responses[path] = response
         }
     }
 
