@@ -187,7 +187,9 @@ The native job runs these steps:
 
 A tag push that matches `v*` publishes one release archive:
 `abrys-inference-v1.2.3-macos-arm64.tar.gz`. The workflow also publishes a
-`.sha256` file. The `publish` job has the only release write permission.
+`.sha256` file. The `publish` job has the only release write permission. The
+workflow checks the pushed tag against `package.json`. It fails when the release
+already exists, so a published archive is never replaced.
 
 The archive has this root layout:
 
@@ -204,6 +206,10 @@ library to the archive root and keeps its file name. The executables have an
 `@loader_path` run path, so they find the libraries in the same directory. The
 archive is not signed. Abrys stages and signs the files for an application
 release.
+
+The package check rejects an archive with a different architecture, a minimum
+macOS version above 14.0, or a missing `@loader_path` run path. It runs the
+worker, download, and model contract checks against the extracted executables.
 
 To make and check an archive locally:
 

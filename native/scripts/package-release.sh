@@ -28,7 +28,10 @@ if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)
 fi
 
 VERSION="${TAG#v}"
-PACKAGE_VERSION="$(python3 -c 'import json; print(json.load(open("package.json"))["version"])' 2>/dev/null || true)"
+PACKAGE_VERSION="$(
+    python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' \
+        "$ROOT/package.json" 2>/dev/null || true
+)"
 if [ "$PACKAGE_VERSION" != "$VERSION" ]; then
     echo "error: package.json version is '$PACKAGE_VERSION', tag is '$TAG'" >&2
     exit 2

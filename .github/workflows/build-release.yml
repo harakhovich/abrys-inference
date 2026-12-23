@@ -2,6 +2,12 @@ name: Native release archive
 
 on:
   workflow_call:
+    inputs:
+      tag:
+        description: The release tag to build, or empty for a branch build.
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -13,6 +19,13 @@ jobs:
     steps:
       - name: Check out the source
         uses: actions/checkout@v4
+
+      - name: Show the runner
+        run: |
+          echo "Runner: ${RUNNER_NAME:-unknown}"
+          echo "OS: ${RUNNER_OS:-unknown} ${RUNNER_ARCH:-unknown}"
+          uname -m
+          sw_vers
 
       - name: Select Xcode 27.3
         run: |
@@ -40,25 +53,16 @@ jobs:
           echo "TOOLCHAINS=$TOOLCHAINS" >> "$GITHUB_ENV"
           TOOLCHAINS="$TOOLCHAINS" xcrun -sdk macosx metal --version
 
-      - name: Build the native release products
-        run: |
-          swift build --package-path native --force-resolved-versions -c release --product abrys-worker
-          swift build --package-path native --force-resolved-versions -c release --product abrys-models
-
       - name: Run the Swift tests
         run: swift test --package-path native -c release
 
-      - name: Run the native contract checks
-        run: |
-          BIN="$(swift build --package-path native --force-resolved-versions -c release --show-bin-path)"
-          python3 native/scripts/check-worker.py "$BIN/abrys-worker"
-          python3 native/scripts/check-downloads.py "$BIN/abrys-worker"
-          python3 native/scripts/check-models.py "$BIN/abrys-models"
-
       - name: Package the release archive
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
         run: |
-          VERSION="$(python3 -c 'import json; print(json.load(open("package.json"))["version"])')"
-          native/scripts/package-release.sh "v$VERSION" dist/release
+          VERSION="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$GITHUB_WORKSPACE/package.json")"
+          TAG="${RELEASE_TAG:-v$VERSION}"
+          native/scripts/package-release.sh "$TAG" dist/release
 
       - name: Verify the packed archive
         run: python3 native/scripts/check-package.py dist/release/*.tar.gz

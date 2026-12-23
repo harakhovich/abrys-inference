@@ -23,6 +23,7 @@ REQUIRED_BUNDLES = {
     "mlx-swift_Cmlx.bundle": "Contents/Resources/default.metallib",
     "swift-transformers_Hub.bundle": "Contents/Resources/gpt2_tokenizer_config.json",
 }
+MINIMUM_MACOS = (14, 0)
 
 
 def fail(message):
@@ -44,6 +45,39 @@ def run(command, cwd, env=None):
             f"{result.returncode}:\n{result.stdout}{result.stderr}"
         )
     return result.stdout
+
+
+def build_target(executable):
+    output = run(["xcrun", "vtool", "-show-build", executable], executable.parent)
+    platform = None
+    minos = None
+    for line in output.splitlines():
+        parts = line.split()
+        if parts[:1] == ["platform"]:
+            platform = parts[1]
+        elif parts[:1] == ["minos"]:
+            minos = parts[1]
+        elif parts[:1] == ["version"] and minos is None:
+            minos = parts[1]
+    if platform is None or minos is None:
+        fail(f"{executable.name} has no macOS build version")
+    try:
+        version = tuple(int(part) for part in minos.split(".")[:2])
+    except ValueError:
+        fail(f"{executable.name} has an invalid minimum macOS version: {minos}")
+    return platform, version, minos
+
+
+def rpaths(executable):
+    output = run(["dyld_info", "-dependents", executable], executable.parent)
+    in_rpaths = False
+    for line in output.splitlines():
+        line = line.strip()
+        if line.startswith("-rpaths:"):
+            in_rpaths = True
+            continue
+        if in_rpaths and line:
+            yield line
 
 
 def dependencies(executable):
@@ -80,6 +114,11 @@ def check_layout(root):
         archs = run(["lipo", "-archs", path], root).strip()
         if archs != "arm64":
             fail(f"{name} has the wrong architecture: {archs}")
+        platform, version, minos = build_target(path)
+        if platform != "MACOS":
+            fail(f"{name} targets {platform}, not macOS")
+        if version > MINIMUM_MACOS:
+            fail(f"{name} requires macOS {minos}; the release supports macOS 14.0")
 
     for bundle, resource in REQUIRED_BUNDLES.items():
         path = root / bundle
@@ -120,10 +159,12 @@ def check_dependencies(root):
     expected = set(reported_libraries(root))
     linked = {}
     for name in EXECUTABLES:
-        linked[name] = sorted(
-            {entry.rsplit("/", 1)[-1] for entry in dependencies(root / name)}
-        )
+        entries = list(dependencies(root / name))
+        linked[name] = sorted({entry.rsplit("/", 1)[-1] for entry in entries})
         expected.update(linked[name])
+        if any(entry.startswith("@rpath/") for entry in entries):
+            if "@loader_path" not in set(rpaths(root / name)):
+                fail(f"{name} has an @rpath dependency but no @loader_path rpath")
     if not expected:
         fail("the executables have no runtime libraries")
     for name in sorted(expected):
