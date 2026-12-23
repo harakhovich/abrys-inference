@@ -200,8 +200,8 @@ Only a maintainer with write access can push a release tag. The workflow does
 not change repository policy or protection rules.
 
 The native workflow caches only the SwiftPM dependency checkouts. The cache key
-uses the runner platform, the exact Xcode version and build, and
-`Package.resolved` plus `Package.swift`. A main-branch push or a main-branch
+uses the runner platform, the exact Xcode version and build, the Metal toolchain
+identifier, and `Package.resolved` plus `Package.swift`. A main-branch push or a main-branch
 manual run can save the cache. Pull requests and tag runs restore the cache but
 never save it. The workflow does not cache build products or release archives.
 The workflows pin each GitHub Action to a full commit SHA. The checkout steps do

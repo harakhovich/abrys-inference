@@ -52,6 +52,7 @@ jobs:
           swift --version
 
       - name: Install the Metal toolchain
+        id: metal
         env:
           XCODE_BUILD: ${{ steps.xcode.outputs.build }}
         run: |
@@ -72,6 +73,7 @@ jobs:
             exit 1
           fi
           echo "TOOLCHAINS=$TOOLCHAINS" >> "$GITHUB_ENV"
+          echo "identifier=$TOOLCHAINS" >> "$GITHUB_OUTPUT"
           TOOLCHAINS="$TOOLCHAINS" xcrun -sdk macosx metal --version
 
       - name: Restore the SwiftPM checkouts
@@ -81,8 +83,7 @@ jobs:
           path: |
             native/.build/checkouts
             native/.build/repositories
-            native/.build/artifacts
-          key: swiftpm-v1-${{ runner.os }}-${{ runner.arch }}-xcode-${{ env.XCODE_VERSION }}-${{ steps.xcode.outputs.build }}-${{ hashFiles('native/Package.resolved', 'native/Package.swift') }}
+          key: swiftpm-v1-${{ runner.os }}-${{ runner.arch }}-xcode-${{ env.XCODE_VERSION }}-${{ steps.xcode.outputs.build }}-metal-${{ steps.metal.outputs.identifier }}-${{ hashFiles('native/Package.resolved', 'native/Package.swift') }}
 
       - name: Report the SwiftPM cache
         env:
@@ -93,7 +94,7 @@ jobs:
           echo "SwiftPM cache hit: ${CACHE_HIT:-false}"
 
       - name: Run the Swift tests
-        run: swift test --package-path native -c release
+        run: swift test --package-path native --force-resolved-versions -c release
 
       - name: Package the release archive
         env:
@@ -113,7 +114,6 @@ jobs:
           path: |
             native/.build/checkouts
             native/.build/repositories
-            native/.build/artifacts
           key: ${{ steps.swiftpm-cache.outputs.cache-primary-key }}
 
       - name: Keep the archive and checksum

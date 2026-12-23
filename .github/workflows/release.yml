@@ -35,6 +35,7 @@ jobs:
           path: dist
 
       - name: Check the tag, the branch, and the archive
+        id: verify
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -58,10 +59,17 @@ jobs:
             echo "error: expected $EXPECTED.sha256, found ${checksums[0]}" >&2
             exit 1
           fi
-          (cd dist && sha256sum -c "$EXPECTED.sha256")
           SHA="$(sha256sum "${archives[0]}" | awk '{print $1}')"
+          SIDECAR="$(cat "${checksums[0]}")"
+          if [ "$SIDECAR" != "$SHA  $EXPECTED" ]; then
+            echo "error: checksum sidecar does not match the archive" >&2
+            echo "expected: $SHA  $EXPECTED" >&2
+            echo "found:    $SIDECAR" >&2
+            exit 1
+          fi
           echo "Archive SHA-256: $SHA"
           echo "Archive SHA-256: $SHA" >> "$GITHUB_STEP_SUMMARY"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
           STATUS="$(gh api "repos/$GH_REPO/compare/$DEFAULT_BRANCH...$TAG" --jq '.status')"
           case "$STATUS" in
             identical|behind) ;;
@@ -76,13 +84,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
+          SHA: ${{ steps.verify.outputs.sha }}
         run: |
           set -euo pipefail
+          : "${SHA:?the verified digest is missing}"
           EXPECTED="abrys-inference-${TAG}-macos-arm64.tar.gz"
           archive="dist/$EXPECTED"
           checksum="dist/$EXPECTED.sha256"
-          (cd dist && sha256sum -c "$EXPECTED.sha256")
-          SHA="$(sha256sum "$archive" | awk '{print $1}')"
+          if [ ! -f "$archive" ] || [ ! -f "$checksum" ]; then
+            echo "error: the verified archive or checksum is missing" >&2
+            exit 1
+          fi
           DRAFT=0
           cleanup() {
             if [ "$DRAFT" = "1" ]; then
