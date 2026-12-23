@@ -188,9 +188,10 @@ The native job runs these steps:
 A tag push that matches `v*` publishes one release archive:
 `abrys-inference-v1.2.3-macos-arm64.tar.gz`. The workflow also publishes a
 `.sha256` file. The `publish` job has the only release write permission. The
-workflow checks the pushed tag against `package.json` and the default branch. It
-verifies the archive SHA-256 before it publishes. It fails when the release
-already exists, so a published archive is never replaced.
+workflow checks the pushed tag against `package.json`. It also checks that the
+tag is on the default branch. It verifies the archive SHA-256 before it
+publishes. It fails when the release already exists, so a published archive is
+never replaced.
 
 The native workflow caches only the SwiftPM dependency checkouts. The cache key
 uses the runner platform, the exact Xcode version and build, and
