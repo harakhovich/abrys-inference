@@ -27,7 +27,7 @@ REQUIRED_BUNDLES = {
 }
 MINIMUM_MACOS = (14, 0)
 ARCHIVE_NAME = re.compile(
-    r"abrys-inference-v[0-9]+\.[0-9]+\.[0-9]+(?:[-.][0-9A-Za-z.-]+)?-macos-arm64\.tar\.gz"
+    r"abrys-inference-v[0-9]+\.[0-9]+\.[0-9]+(?:-nightly\.[0-9]{8})?-macos-arm64\.tar\.gz"
 )
 MAX_MEMBERS = 10_000
 MAX_EXTRACTED_BYTES = 1 << 30

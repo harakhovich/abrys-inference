@@ -22,18 +22,34 @@ ARCHIVE_NAME="abrys-inference-${TAG}-macos-arm64.tar.gz"
 ARCHIVE="$OUT/$ARCHIVE_NAME"
 CHECKSUM="$ARCHIVE.sha256"
 
-if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'; then
-    echo "error: the tag must look like v1.2.3: $TAG" >&2
+if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-nightly\.[0-9]{8})?$'; then
+    echo "error: the tag must look like v1.2.3 or v1.2.3-nightly.YYYYMMDD: $TAG" >&2
     exit 2
 fi
 
-VERSION="${TAG#v}"
+BASE_VERSION="$(
+    printf '%s' "$TAG" | sed -E 's/^v([0-9]+\.[0-9]+\.[0-9]+)(-nightly\.[0-9]{8})?$/\1/'
+)"
+if [ -z "$BASE_VERSION" ]; then
+    echo "error: the tag has no base version: $TAG" >&2
+    exit 2
+fi
+
+if [[ "$TAG" =~ -nightly\.([0-9]{8})$ ]]; then
+    NIGHTLY_DATE="${BASH_REMATCH[1]}"
+    if ! python3 -c 'import datetime, sys; datetime.datetime.strptime(sys.argv[1], "%Y%m%d")' \
+        "$NIGHTLY_DATE" >/dev/null 2>&1; then
+        echo "error: the nightly date is not valid: $NIGHTLY_DATE" >&2
+        exit 2
+    fi
+fi
+
 PACKAGE_VERSION="$(
     python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' \
         "$ROOT/package.json" 2>/dev/null || true
 )"
-if [ "$PACKAGE_VERSION" != "$VERSION" ]; then
-    echo "error: package.json version is '$PACKAGE_VERSION', tag is '$TAG'" >&2
+if [ "$PACKAGE_VERSION" != "$BASE_VERSION" ]; then
+    echo "error: package.json version is '$PACKAGE_VERSION', tag base is '$BASE_VERSION'" >&2
     exit 2
 fi
 
@@ -41,8 +57,8 @@ WORKER_VERSION="$(
     sed -n 's/^public let nativeWorkerVersion = "\(.*\)"$/\1/p' \
         "$NATIVE/Sources/AbrysModels/Contract.swift"
 )"
-if [ "$WORKER_VERSION" != "$VERSION" ]; then
-    echo "error: nativeWorkerVersion is '$WORKER_VERSION', tag is '$TAG'" >&2
+if [ "$WORKER_VERSION" != "$BASE_VERSION" ]; then
+    echo "error: nativeWorkerVersion is '$WORKER_VERSION', tag base is '$BASE_VERSION'" >&2
     exit 2
 fi
 
