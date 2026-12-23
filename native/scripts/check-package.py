@@ -10,10 +10,12 @@ the bundled Swift runtime libraries to load through DYLD_LIBRARY_PATH.
 import argparse
 import json
 import os
+import re
 import selectors
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 from pathlib import Path
@@ -24,10 +26,44 @@ REQUIRED_BUNDLES = {
     "swift-transformers_Hub.bundle": "Contents/Resources/gpt2_tokenizer_config.json",
 }
 MINIMUM_MACOS = (14, 0)
+ARCHIVE_NAME = re.compile(
+    r"abrys-inference-v[0-9]+\.[0-9]+\.[0-9]+(?:[-.][0-9A-Za-z.-]+)?-macos-arm64\.tar\.gz"
+)
+MAX_MEMBERS = 10_000
+MAX_EXTRACTED_BYTES = 1 << 30
 
 
 def fail(message):
     raise SystemExit(f"package check failed: {message}")
+
+
+def extract_archive(archive, root):
+    """Validate the tar entries before extraction. Allow files and directories only."""
+    try:
+        with tarfile.open(archive, "r:gz") as tar:
+            members = tar.getmembers()
+            if len(members) > MAX_MEMBERS:
+                fail(f"the archive has too many entries: {len(members)}")
+            seen = set()
+            total = 0
+            for member in members:
+                name = member.name
+                if not name or Path(name).is_absolute() or ".." in Path(name).parts:
+                    fail(f"the archive has an unsafe path: {name!r}")
+                if name in seen:
+                    fail(f"the archive has a duplicate entry: {name}")
+                seen.add(name)
+                if member.issym() or member.islnk():
+                    fail(f"the archive has a link: {name}")
+                if not (member.isfile() or member.isdir()):
+                    fail(f"the archive has a special file: {name}")
+                if member.isfile():
+                    total += member.size
+                    if total > MAX_EXTRACTED_BYTES:
+                        fail("the archive is too large when extracted")
+            tar.extractall(path=root, members=members, filter="data")
+    except (tarfile.TarError, EOFError) as error:
+        fail(f"the archive is not a valid gzip tar: {error}")
 
 
 def run(command, cwd, env=None):
@@ -279,13 +315,13 @@ def check(archive):
     if not archive.is_file():
         fail(f"the archive is missing: {archive}")
     name = archive.name
-    if not name.endswith("-macos-arm64.tar.gz"):
-        fail(f"the archive name is not versioned for Apple Silicon: {name}")
+    if not ARCHIVE_NAME.fullmatch(name):
+        fail(f"the archive name is not a versioned Apple Silicon name: {name}")
 
     work = tempfile.mkdtemp(prefix="abrys-package-check-")
     try:
         root = Path(work).resolve()
-        run(["tar", "-xzf", archive, "-C", root], work)
+        extract_archive(archive, root)
         entries = check_layout(root)
         print(f"layout: {', '.join(entries)}")
         libraries, linked = check_dependencies(root)

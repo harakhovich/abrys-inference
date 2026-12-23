@@ -7,8 +7,16 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
 jobs:
+  typescript:
+    uses: ./.github/workflows/typescript.yml
+
   native:
+    needs: typescript
     uses: ./.github/workflows/build-release.yml
     with:
       tag: ${{ github.ref_name }}
@@ -20,19 +28,13 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Check out the source
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        with:
-          persist-credentials: false
-          fetch-depth: 1
-
       - name: Download the release archive
         uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
         with:
           name: release-archive
           path: dist
 
-      - name: Check the tag, the version, and the branch
+      - name: Check the tag, the branch, and the archive
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -40,11 +42,26 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          VERSION="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$GITHUB_WORKSPACE/package.json")"
-          if [ "$TAG" != "v$VERSION" ]; then
-            echo "error: tag $TAG does not match package.json version $VERSION" >&2
+          EXPECTED="abrys-inference-${TAG}-macos-arm64.tar.gz"
+          mapfile -t archives < <(find dist -maxdepth 1 -type f -name '*.tar.gz')
+          mapfile -t checksums < <(find dist -maxdepth 1 -type f -name '*.sha256')
+          if [ "${#archives[@]}" -ne 1 ] || [ "${#checksums[@]}" -ne 1 ]; then
+            echo "error: expected one archive and one checksum" >&2
+            ls -la dist >&2
             exit 1
           fi
+          if [ "$(basename "${archives[0]}")" != "$EXPECTED" ]; then
+            echo "error: expected $EXPECTED, found ${archives[0]}" >&2
+            exit 1
+          fi
+          if [ "$(basename "${checksums[0]}")" != "$EXPECTED.sha256" ]; then
+            echo "error: expected $EXPECTED.sha256, found ${checksums[0]}" >&2
+            exit 1
+          fi
+          (cd dist && sha256sum -c "$EXPECTED.sha256")
+          SHA="$(sha256sum "${archives[0]}" | awk '{print $1}')"
+          echo "Archive SHA-256: $SHA"
+          echo "Archive SHA-256: $SHA" >> "$GITHUB_STEP_SUMMARY"
           STATUS="$(gh api "repos/$GH_REPO/compare/$DEFAULT_BRANCH...$TAG" --jq '.status')"
           case "$STATUS" in
             identical|behind) ;;
@@ -54,13 +71,6 @@ jobs:
               ;;
           esac
 
-      - name: Verify the archive checksum
-        run: |
-          set -euo pipefail
-          cd dist
-          sha256sum -c ./*.sha256
-          sha256sum ./*.tar.gz
-
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -68,14 +78,36 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "error: release $TAG already exists; do not replace its assets" >&2
-            exit 1
-          fi
-          archive="$(ls dist/*.tar.gz)"
-          checksum="$(ls dist/*.sha256)"
+          EXPECTED="abrys-inference-${TAG}-macos-arm64.tar.gz"
+          archive="dist/$EXPECTED"
+          checksum="dist/$EXPECTED.sha256"
+          (cd dist && sha256sum -c "$EXPECTED.sha256")
           SHA="$(sha256sum "$archive" | awk '{print $1}')"
+          DRAFT=0
+          cleanup() {
+            if [ "$DRAFT" = "1" ]; then
+              IS_DRAFT="$(gh release view "$TAG" --json isDraft --jq '.isDraft' 2>/dev/null || true)"
+              if [ "$IS_DRAFT" = "true" ]; then
+                gh release delete "$TAG" --yes --cleanup-tag=false || true
+              fi
+            fi
+          }
+          trap cleanup EXIT
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            IS_DRAFT="$(gh release view "$TAG" --json isDraft --jq '.isDraft')"
+            if [ "$IS_DRAFT" = "true" ]; then
+              echo "Removing the draft release from a previous failed run."
+              gh release delete "$TAG" --yes --cleanup-tag=false
+            else
+              echo "error: release $TAG already exists; do not replace its assets" >&2
+              exit 1
+            fi
+          fi
+          DRAFT=1
           gh release create "$TAG" "$archive" "$checksum" \
+            --draft \
             --verify-tag \
             --title "Abrys Inference ${TAG#v}" \
             --notes "Apple Silicon build for macOS 14.0 or later. The archive contains abrys-worker, abrys-models, the Swift resource bundles, and the back-deployed Swift runtime libraries. SHA-256: $SHA"
+          gh release edit "$TAG" --draft=false
+          echo "Published $TAG with SHA-256 $SHA"

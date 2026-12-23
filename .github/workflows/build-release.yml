@@ -52,11 +52,19 @@ jobs:
           swift --version
 
       - name: Install the Metal toolchain
+        env:
+          XCODE_BUILD: ${{ steps.xcode.outputs.build }}
         run: |
-          if ! xcrun -sdk macosx metal --version >/dev/null 2>&1; then
+          COMPONENT="$(xcodebuild -showComponent metaltoolchain 2>/dev/null || true)"
+          STATUS="$(printf '%s\n' "$COMPONENT" | sed -n 's/^Status: //p')"
+          BUILD="$(printf '%s\n' "$COMPONENT" | sed -n 's/^Build Version: //p')"
+          if [ "$STATUS" != "installed" ] || [ "$BUILD" != "$XCODE_BUILD" ]; then
+            echo "Downloading the Metal toolchain for Xcode build $XCODE_BUILD."
             sudo xcodebuild -downloadComponent metaltoolchain
+            COMPONENT="$(xcodebuild -showComponent metaltoolchain)"
+          else
+            echo "The Metal toolchain is already installed for Xcode build $XCODE_BUILD."
           fi
-          COMPONENT="$(xcodebuild -showComponent metaltoolchain)"
           echo "$COMPONENT"
           TOOLCHAINS="$(printf '%s\n' "$COMPONENT" | sed -n 's/^Toolchain Identifier: //p')"
           if [ -z "$TOOLCHAINS" ]; then

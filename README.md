@@ -178,20 +178,26 @@ Arm64 `xcode-27` image with Xcode 27.3 (build 27C47). This toolchain matches the
 local toolchain that validated the worker. The job installs the Metal toolchain
 when the image does not have it.
 
-The native job runs these steps:
+The TypeScript checks run before the native job in CI and in the release. The
+native job runs these steps:
 
-1. Build `abrys-worker` and `abrys-models` in the release configuration.
-2. Run the Swift tests.
-3. Run the worker, download, and model contract checks without weights.
-4. Package the archive and check the packed executables.
+1. Run the Swift tests.
+2. Build and package the release archive.
+3. Check the packed archive. The check runs the worker, download, and model
+   contract checks without weights.
 
 A tag push that matches `v*` publishes one release archive:
 `abrys-inference-v1.2.3-macos-arm64.tar.gz`. The workflow also publishes a
 `.sha256` file. The `publish` job has the only release write permission. The
-workflow checks the pushed tag against `package.json`. It also checks that the
-tag is on the default branch. It verifies the archive SHA-256 before it
-publishes. It fails when the release already exists, so a published archive is
-never replaced.
+workflow checks the pushed tag against `package.json` in the build job. It also
+checks that the tag is on the default branch. The publish job checks the exact
+archive name and its SHA-256 before it publishes. It creates a draft release,
+publishes the draft, and deletes the draft if the job fails. It fails when a
+published release already exists, so a published archive is never replaced. If
+a published release needs a fix, create a new tag.
+
+Only a maintainer with write access can push a release tag. The workflow does
+not change repository policy or protection rules.
 
 The native workflow caches only the SwiftPM dependency checkouts. The cache key
 uses the runner platform, the exact Xcode version and build, and
@@ -203,7 +209,8 @@ not persist credentials.
 
 The CI workflow runs on a main-branch push, a pull request, or a manual
 dispatch. A pull request does not also run the branch push job. The concurrency
-group cancels an older run for the same ref.
+group cancels an older CI run for the same ref. A same-tag release run waits for
+the earlier release run instead of canceling it.
 
 The archive has this root layout:
 
@@ -222,8 +229,10 @@ archive is not signed. Abrys stages and signs the files for an application
 release.
 
 The package check rejects an archive with a different architecture, a minimum
-macOS version above 14.0, or a missing `@loader_path` run path. It runs the
-worker, download, and model contract checks against the extracted executables.
+macOS version above 14.0, or a missing `@loader_path` run path. It checks the
+archive entry paths and file types before it extracts the archive. It then runs
+the worker, download, and model contract checks against the extracted
+executables.
 
 To make and check an archive locally:
 
