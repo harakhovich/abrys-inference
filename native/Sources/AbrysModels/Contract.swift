@@ -1,7 +1,7 @@
 import Foundation
 
 public let nativeProtocolVersion = 1
-public let nativeWorkerVersion = "0.1.0"
+public let nativeWorkerVersion = "0.1.1"
 public let maximumHandshakeBytes = 64 * 1024
 
 public struct WorkerHandshake: Decodable, Sendable {

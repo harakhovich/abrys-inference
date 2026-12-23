@@ -340,7 +340,7 @@ final class ModelRuntimeTests: XCTestCase {
         XCTAssertEqual(
             String(decoding: try encodeJSON(HealthResponse.make(ready)), as: UTF8.self),
             #"{"hardware":{"state":"unknown"},"inference":{"state":"ready"},"#
-                + #""protocolVersion":1,"status":"ok","workerVersion":"0.1.0"}"#
+                + #""protocolVersion":1,"status":"ok","workerVersion":"0.1.1"}"#
         )
         XCTAssertEqual(
             String(decoding: try encodeJSON(OpenAIModelList.make(ready)), as: UTF8.self),
@@ -351,7 +351,7 @@ final class ModelRuntimeTests: XCTestCase {
             String(decoding: try encodeJSON(HealthResponse.make(.unloaded)), as: UTF8.self),
             #"{"hardware":{"state":"unknown"},"inference":{"reason":"model_not_loaded","#
                 + #""state":"unavailable"},"protocolVersion":1,"status":"ok","#
-                + #""workerVersion":"0.1.0"}"#
+                + #""workerVersion":"0.1.1"}"#
         )
         XCTAssertEqual(
             String(decoding: try encodeJSON(OpenAIModelList.make(.unloaded)), as: UTF8.self),

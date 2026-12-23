@@ -1,0 +1,125 @@
+name: Native release archive
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: The release tag to build, or empty for a main or PR build.
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: xcode-27
+    timeout-minutes: 180
+    env:
+      XCODE_APP: /Applications/Xcode_27.3.app
+      XCODE_VERSION: '27.3'
+    steps:
+      - name: Check out the source
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Show the runner
+        run: |
+          echo "Runner: ${RUNNER_NAME:-unknown}"
+          echo "OS: ${RUNNER_OS:-unknown} ${RUNNER_ARCH:-unknown}"
+          uname -m
+          sw_vers
+
+      - name: Select Xcode 27.3
+        id: xcode
+        run: |
+          if [ ! -d "$XCODE_APP" ]; then
+            echo "error: Xcode 27.3 is not installed on this image" >&2
+            ls -1 /Applications | grep '^Xcode' >&2 || true
+            exit 1
+          fi
+          sudo xcode-select --switch "$XCODE_APP"
+          xcodebuild -version
+          XCODE_BUILD="$(xcodebuild -version | sed -n 's/^Build version //p')"
+          if [ -z "$XCODE_BUILD" ]; then
+            echo "error: the Xcode build version is missing" >&2
+            exit 1
+          fi
+          echo "build=$XCODE_BUILD" >> "$GITHUB_OUTPUT"
+          swift --version
+
+      - name: Install the Metal toolchain
+        id: metal
+        env:
+          XCODE_BUILD: ${{ steps.xcode.outputs.build }}
+        run: |
+          COMPONENT="$(xcodebuild -showComponent metaltoolchain 2>/dev/null || true)"
+          STATUS="$(printf '%s\n' "$COMPONENT" | sed -n 's/^Status: //p')"
+          BUILD="$(printf '%s\n' "$COMPONENT" | sed -n 's/^Build Version: //p')"
+          if [ "$STATUS" != "installed" ] || [ "$BUILD" != "$XCODE_BUILD" ]; then
+            echo "Downloading the Metal toolchain for Xcode build $XCODE_BUILD."
+            sudo xcodebuild -downloadComponent metaltoolchain
+            COMPONENT="$(xcodebuild -showComponent metaltoolchain)"
+          else
+            echo "The Metal toolchain is already installed for Xcode build $XCODE_BUILD."
+          fi
+          echo "$COMPONENT"
+          TOOLCHAINS="$(printf '%s\n' "$COMPONENT" | sed -n 's/^Toolchain Identifier: //p')"
+          if [ -z "$TOOLCHAINS" ]; then
+            echo "error: the Metal toolchain identifier is missing" >&2
+            exit 1
+          fi
+          echo "TOOLCHAINS=$TOOLCHAINS" >> "$GITHUB_ENV"
+          echo "identifier=$TOOLCHAINS" >> "$GITHUB_OUTPUT"
+          TOOLCHAINS="$TOOLCHAINS" xcrun -sdk macosx metal --version
+
+      - name: Restore the SwiftPM checkouts
+        id: swiftpm-cache
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            native/.build/checkouts
+            native/.build/repositories
+          key: swiftpm-v1-${{ runner.os }}-${{ runner.arch }}-xcode-${{ env.XCODE_VERSION }}-${{ steps.xcode.outputs.build }}-metal-${{ steps.metal.outputs.identifier }}-${{ hashFiles('native/Package.resolved', 'native/Package.swift') }}
+
+      - name: Report the SwiftPM cache
+        env:
+          CACHE_HIT: ${{ steps.swiftpm-cache.outputs.cache-hit }}
+          CACHE_KEY: ${{ steps.swiftpm-cache.outputs.cache-primary-key }}
+        run: |
+          echo "SwiftPM cache key: ${CACHE_KEY:-unknown}"
+          echo "SwiftPM cache hit: ${CACHE_HIT:-false}"
+
+      - name: Run the Swift tests
+        run: swift test --package-path native --force-resolved-versions -c release
+
+      - name: Package the release archive
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          VERSION="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$GITHUB_WORKSPACE/package.json")"
+          TAG="${RELEASE_TAG:-v$VERSION}"
+          native/scripts/package-release.sh "$TAG" dist/release
+
+      - name: Verify the packed archive
+        run: python3 native/scripts/check-package.py dist/release/*.tar.gz
+
+      - name: Save the SwiftPM checkouts
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && steps.swiftpm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            native/.build/checkouts
+            native/.build/repositories
+          key: ${{ steps.swiftpm-cache.outputs.cache-primary-key }}
+
+      - name: Keep the archive and checksum
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: release-archive
+          path: dist/release/*
+          if-no-files-found: error
+          retention-days: 7

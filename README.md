@@ -171,6 +171,81 @@ empty list. `GET /management/v1/health` reports inference readiness from the sam
 runtime state: `ready`, or `unavailable` with `model_not_loaded`,
 `model_loading`, or `model_unloading`.
 
+## Continuous integration and release
+
+GitHub Actions runs the TypeScript checks on Ubuntu. The native job runs on the
+Arm64 `xcode-27` image with Xcode 27.3 (build 27C47). This toolchain matches the
+local toolchain that validated the worker. The job installs the Metal toolchain
+when the image does not have it.
+
+The TypeScript checks run before the native job in CI and in the release. The
+native job runs these steps:
+
+1. Run the Swift tests.
+2. Build and package the release archive.
+3. Check the packed archive. The check runs the worker, download, and model
+   contract checks without weights.
+
+A tag push that matches `v*` publishes one release archive:
+`abrys-inference-v1.2.3-macos-arm64.tar.gz`. The workflow also publishes a
+`.sha256` file. The `publish` job has the only release write permission. The
+workflow checks the pushed tag against `package.json` in the build job. It also
+checks that the tag is on the default branch. The publish job checks the exact
+archive name and its SHA-256 before it publishes. It creates a draft release,
+publishes the draft, and deletes the draft if the job fails. It fails when a
+published release already exists, so a published archive is never replaced. If
+a published release needs a fix, create a new tag.
+
+Only a maintainer with write access can push a release tag. The workflow does
+not change repository policy or protection rules.
+
+The native workflow caches only the SwiftPM dependency checkouts. The cache key
+uses the runner platform, the exact Xcode version and build, the Metal toolchain
+identifier, and `Package.resolved` plus `Package.swift`. A main-branch push or a main-branch
+manual run can save the cache. Pull requests and tag runs restore the cache but
+never save it. The workflow does not cache build products or release archives.
+The workflows pin each GitHub Action to a full commit SHA. The checkout steps do
+not persist credentials.
+
+The CI workflow runs on a main-branch push, a pull request, or a manual
+dispatch. A pull request does not also run the branch push job. The concurrency
+group cancels an older CI run for the same ref. A same-tag release run waits for
+the earlier release run instead of canceling it.
+
+The archive has this root layout:
+
+| Entry | Content |
+| --- | --- |
+| `abrys-worker` | The app-owned inference worker. |
+| `abrys-models` | The one-shot model command. |
+| `*.bundle` | The Swift resource bundles, including the MLX Metal library. |
+| `*.dylib` | The back-deployed Swift runtime libraries for both executables. |
+
+The `xcrun swift-stdlib-tool --print --platform macosx --scan-executable` command
+reports the runtime libraries. The packaging script copies every reported
+library to the archive root and keeps its file name. The executables have an
+`@loader_path` run path, so they find the libraries in the same directory. The
+archive is not signed. Abrys stages and signs the files for an application
+release.
+
+The package check rejects an archive with a different architecture, a minimum
+macOS version above 14.0, or a missing `@loader_path` run path. It checks the
+archive entry paths and file types before it extracts the archive. It then runs
+the worker, download, and model contract checks against the extracted
+executables.
+
+To make and check an archive locally:
+
+```sh
+native/scripts/package-release.sh v0.1.1
+python3 native/scripts/check-package.py \
+  dist/release/abrys-inference-v0.1.1-macos-arm64.tar.gz
+```
+
+The `package-release.sh` script fails when the tag, the `package.json` version,
+and `nativeWorkerVersion` differ. Do not add a wrapper directory to the archive.
+Abrys extracts the archive into one resource directory.
+
 ## Native feasibility test
 
 Use Apple Silicon with Xcode and the Metal Toolchain. The macOS 14 deployment
