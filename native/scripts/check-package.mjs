@@ -34,7 +34,7 @@ const REQUIRED_BUNDLES = {
   "mlx-swift_Cmlx.bundle": "Contents/Resources/default.metallib",
   "swift-transformers_Hub.bundle": "Contents/Resources/gpt2_tokenizer_config.json",
 };
-const MINIMUM_MACOS = [14, 0];
+const REQUIRED_MACOS = "27.0";
 const ARCHIVE_NAME =
   /^abrys-inference-v[0-9]+\.[0-9]+\.[0-9]+(?:-nightly\.[0-9]{8})?-macos-arm64\.tar\.gz$/;
 const MAX_MEMBERS = 10_000;
@@ -316,15 +316,6 @@ async function run(command, cwd, env = undefined) {
   return stdout;
 }
 
-function versionExceedsMinimum(version) {
-  for (let index = 0; index < Math.min(version.length, MINIMUM_MACOS.length); index += 1) {
-    if (version[index] !== MINIMUM_MACOS[index]) {
-      return version[index] > MINIMUM_MACOS[index];
-    }
-  }
-  return version.length > MINIMUM_MACOS.length;
-}
-
 async function buildTarget(executable) {
   const output = await run(["xcrun", "vtool", "-show-build", executable], dirname(executable));
   let platform = null;
@@ -342,14 +333,7 @@ async function buildTarget(executable) {
   if (platform === null || minos === null) {
     fail(`${basename(executable)} has no macOS build version`);
   }
-  const version = [];
-  for (const part of minos.split(".").slice(0, 2)) {
-    if (!/^[0-9]+$/.test(part)) {
-      fail(`${basename(executable)} has an invalid minimum macOS version: ${minos}`);
-    }
-    version.push(Number(part));
-  }
-  return { platform, version, minos };
+  return { platform, minos };
 }
 
 async function rpaths(executable) {
@@ -407,10 +391,10 @@ async function checkLayout(root) {
     }
     const archs = (await run(["lipo", "-archs", path], root)).trim();
     if (archs !== "arm64") fail(`${name} has the wrong architecture: ${archs}`);
-    const { platform, version, minos } = await buildTarget(path);
+    const { platform, minos } = await buildTarget(path);
     if (platform !== "MACOS") fail(`${name} targets ${platform}, not macOS`);
-    if (versionExceedsMinimum(version)) {
-      fail(`${name} requires macOS ${minos}; the release supports macOS 14.0`);
+    if (minos !== REQUIRED_MACOS) {
+      fail(`${name} has minimum macOS ${minos}; the release requires minimum macOS ${REQUIRED_MACOS}`);
     }
   }
 
@@ -466,7 +450,9 @@ async function checkDependencies(root) {
       }
     }
   }
-  if (expected.size === 0) fail("the executables have no runtime libraries");
+  // A minimum macOS 27.0 build needs no back-deployed Swift runtime
+  // libraries, so an empty set is valid. Any @rpath or @loader_path
+  // dependency still enters the set above and must be present.
   const sortedExpected = [...expected].sort();
   for (const name of sortedExpected) {
     const path = resolve(root, name);
@@ -477,6 +463,7 @@ async function checkDependencies(root) {
 }
 
 async function checkBundledLibrariesLoad(root, libraries) {
+  if (libraries.length === 0) return;
   const store = mkdtempSync(resolve(tmpdir(), "abrys-package-store-"));
   const logPath = resolve(tmpdir(), `abrys-dyld-${process.pid}-${Date.now()}.log`);
   const logDescriptor = openSync(logPath, "w");

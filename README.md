@@ -2,7 +2,8 @@
 
 An embeddable local inference package for Apple Silicon. The long-term package
 combines an app-owned Swift worker, a portable TypeScript client, and model
-management. Each client app supplies its own UI.
+management. Each client app supplies its own UI. Future releases require
+macOS 27.0 or later on Apple Silicon.
 
 ## Development status
 
@@ -230,7 +231,7 @@ The archive has this root layout:
 | `abrys-worker` | The app-owned inference worker. |
 | `abrys-models` | The one-shot model command. |
 | `*.bundle` | The Swift resource bundles, including the MLX Metal library. |
-| `*.dylib` | The back-deployed Swift runtime libraries for both executables. |
+| `*.dylib` | Swift runtime libraries reported for both executables, when the toolchain reports any. |
 
 The `xcrun swift-stdlib-tool --print --platform macosx --scan-executable` command
 reports the runtime libraries. The packaging script copies every reported
@@ -240,10 +241,11 @@ archive is not signed. Abrys stages and signs the files for an application
 release.
 
 The package check rejects an archive with a different architecture, a minimum
-macOS version above 14.0, or a missing `@loader_path` run path. It checks the
-archive entry paths and file types before it extracts the archive. It then runs
-the worker, download, and model contract checks against the extracted
-executables.
+macOS version different from 27.0 in either release executable, or a missing
+`@loader_path` run path. It checks the archive entry paths and file types
+before it extracts the archive. It then runs the worker, download, and model
+contract checks against the extracted executables. Future releases require
+macOS 27.0 or later on Apple Silicon. Published v0.1.1 is unchanged.
 
 To make and check an archive locally:
 
@@ -267,9 +269,9 @@ archive. Abrys extracts the archive into one resource directory.
 
 ## Native feasibility test
 
-Use Apple Silicon with Xcode and the Metal Toolchain. The macOS 14 deployment
-target is provisional. SwiftPM can build the debug executable and its Metal
-resource bundle with the verified toolchain.
+Use Apple Silicon with Xcode and the Metal Toolchain. The minimum supported
+version is macOS 27.0 on Apple Silicon. SwiftPM can build the debug executable
+and its Metal resource bundle with the verified toolchain.
 
 ```sh
 cd native
@@ -293,5 +295,6 @@ download origin set to an unreachable address. Streaming returned token counts,
 a finish reason, and `[DONE]`. Closing a live chat stream cancelled generation,
 and the next non-streaming request succeeded. Unload preserved the files.
 
-This check did not qualify a signed release, the minimum supported macOS
-version, or a Tauri or Electron application bundle.
+This check did not qualify a signed release or a Tauri or Electron
+application bundle. The release package check verifies that each release
+executable encodes minimum macOS 27.0.
