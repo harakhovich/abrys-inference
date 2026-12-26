@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Build and package the Apple Silicon release archive.
 #
-# The archive has root-level executables, Swift resource bundles, and the
-# back-deployed Swift runtime libraries for both executables. Abrys extracts
+# The archive has root-level executables, Swift resource bundles, and any
+# Swift runtime libraries reported for both executables. Abrys extracts
 # the archive into one resource directory. Keep this layout stable.
 #
 # Usage: native/scripts/package-release.sh <tag> [output-directory]

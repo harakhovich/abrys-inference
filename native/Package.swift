@@ -1,10 +1,10 @@
-// swift-tools-version: 6.0
+// swift-tools-version: 6.4
 
 import PackageDescription
 
 let package = Package(
     name: "AbrysInference",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS(.v27)],
     products: [
         .library(name: "AbrysModels", targets: ["AbrysModels"]),
         .executable(name: "abrys-mlx-smoke", targets: ["MLXSmoke"]),
