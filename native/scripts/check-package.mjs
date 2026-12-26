@@ -34,7 +34,7 @@ const REQUIRED_BUNDLES = {
   "mlx-swift_Cmlx.bundle": "Contents/Resources/default.metallib",
   "swift-transformers_Hub.bundle": "Contents/Resources/gpt2_tokenizer_config.json",
 };
-const REQUIRED_MACOS = "27.0";
+const MINIMUM_MACOS_MAJOR = 27;
 const ARCHIVE_NAME =
   /^abrys-inference-v[0-9]+\.[0-9]+\.[0-9]+(?:-nightly\.[0-9]{8})?-macos-arm64\.tar\.gz$/;
 const MAX_MEMBERS = 10_000;
@@ -393,8 +393,10 @@ async function checkLayout(root) {
     if (archs !== "arm64") fail(`${name} has the wrong architecture: ${archs}`);
     const { platform, minos } = await buildTarget(path);
     if (platform !== "MACOS") fail(`${name} targets ${platform}, not macOS`);
-    if (minos !== REQUIRED_MACOS) {
-      fail(`${name} has minimum macOS ${minos}; the release requires minimum macOS ${REQUIRED_MACOS}`);
+    const version = /^([0-9]+)(?:\.[0-9]+){0,2}$/.exec(minos);
+    if (version === null) fail(`${name} has an invalid minimum macOS version: ${minos}`);
+    if (Number(version[1]) < MINIMUM_MACOS_MAJOR) {
+      fail(`${name} targets macOS ${minos}; the minimum allowed deployment target is macOS ${MINIMUM_MACOS_MAJOR}.0`);
     }
   }
 

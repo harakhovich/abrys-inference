@@ -240,8 +240,8 @@ library to the archive root and keeps its file name. The executables have an
 archive is not signed. Abrys stages and signs the files for an application
 release.
 
-The package check rejects an archive with a different architecture, a minimum
-macOS version different from 27.0 in either release executable, or a missing
+The package check rejects an archive with a different architecture, a macOS
+deployment target below 27.0 in either release executable, or a missing
 `@loader_path` run path. It checks the archive entry paths and file types
 before it extracts the archive. It then runs the worker, download, and model
 contract checks against the extracted executables. Future releases require
@@ -297,4 +297,4 @@ and the next non-streaming request succeeded. Unload preserved the files.
 
 This check did not qualify a signed release or a Tauri or Electron
 application bundle. The release package check verifies that each release
-executable encodes minimum macOS 27.0.
+executable targets macOS 27.0 or later.
